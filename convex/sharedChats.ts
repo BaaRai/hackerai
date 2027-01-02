@@ -1,6 +1,8 @@
 import { createChatHistoryAccess } from "./lib/chatHistoryAccess";
 import { sanitizeFindingPartsForShare } from "../lib/findings/share-sanitizer";
-import { query, mutation } from "./lib/serviceFunctions";
+import { query, mutation, internalMutation } from "./lib/serviceFunctions";
+import { internal } from "./_generated/api";
+import type { MutationCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { convexLogger } from "./lib/logger";
 import {
@@ -442,6 +444,60 @@ export const forkSharedChat = mutation({
  *
  * @throws {Error} If user not authenticated
  */
+const UNSHARE_ALL_CHATS_BATCH_SIZE = 100;
+const UNSHARE_ALL_CHATS_MAX_BYTES = 4 * 1024 * 1024;
+
+async function unshareUserChatsPage(
+  ctx: MutationCtx,
+  userId: string,
+  cursor: string | null,
+) {
+  // Read across all of the user's chats via by_user_and_share_date (without a
+  // > 0 bound) in descending order so active shared links are revoked first
+  // while legacy rows with negative, zero, or missing share_date are also
+  // cleared across bounded pages.
+  const page = await ctx.db
+    .query("chats")
+    .withIndex("by_user_and_share_date", (q) => q.eq("user_id", userId))
+    .order("desc")
+    .paginate({
+      cursor,
+      numItems: UNSHARE_ALL_CHATS_BATCH_SIZE,
+      maximumRowsRead: UNSHARE_ALL_CHATS_BATCH_SIZE,
+      maximumBytesRead: UNSHARE_ALL_CHATS_MAX_BYTES,
+    });
+
+  const now = Date.now();
+  for (const chat of page.page) {
+    if (!chat.share_id && chat.share_date === undefined) continue;
+    await ctx.db.patch(chat._id, {
+      share_id: undefined,
+      share_date: undefined,
+      update_time: now,
+    });
+  }
+
+  if (!page.isDone) {
+    await ctx.scheduler.runAfter(0, internal.sharedChats.unshareAllChatsBatch, {
+      userId,
+      cursor: page.continueCursor,
+    });
+  }
+}
+
+export const unshareAllChatsBatch = internalMutation({
+  args: {
+    userId: v.string(),
+    cursor: v.union(v.string(), v.null()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    if (await isUserBlockedFromChatHistory(ctx, args.userId)) return null;
+    await unshareUserChatsPage(ctx, args.userId, args.cursor);
+    return null;
+  },
+});
+
 export const unshareAllChats = mutation({
   args: {},
   returns: v.null(),
@@ -451,29 +507,7 @@ export const unshareAllChats = mutation({
       throw new Error("Unauthorized: User not authenticated");
     }
     await assertUserCanAccessChatHistory(ctx, identity.subject);
-
-    // Read across all of the user's chats via by_user_and_share_date (without a
-    // > 0 bound) so legacy rows with negative, zero, or missing share_date are
-    // also cleared when revoking every shared link.
-    const userChats = await ctx.db
-      .query("chats")
-      .withIndex("by_user_and_share_date", (q) =>
-        q.eq("user_id", identity.subject),
-      )
-      .collect();
-
-    const updates = userChats
-      .filter((chat) => Boolean(chat.share_id) || chat.share_date !== undefined)
-      .map((chat) =>
-        ctx.db.patch(chat._id, {
-          share_id: undefined,
-          share_date: undefined,
-          update_time: Date.now(),
-        }),
-      );
-
-    await Promise.all(updates);
-
+    await unshareUserChatsPage(ctx, identity.subject, null);
     return null;
   },
 });

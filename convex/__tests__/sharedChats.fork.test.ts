@@ -2,7 +2,15 @@ import { describe, expect, it, jest } from "@jest/globals";
 
 jest.mock("../lib/serviceFunctions", () => ({
   mutation: jest.fn((config: unknown) => config),
+  internalMutation: jest.fn((config: unknown) => config),
   query: jest.fn((config: unknown) => config),
+}));
+jest.mock("../_generated/api", () => ({
+  internal: {
+    sharedChats: {
+      unshareAllChatsBatch: "internal.sharedChats.unshareAllChatsBatch",
+    },
+  },
 }));
 jest.mock("convex/values", () => ({
   v: {
@@ -33,6 +41,7 @@ const {
   getSharedSnapshot,
   getUserSharedChats,
   unshareAllChats,
+  unshareAllChatsBatch,
 } = require("../sharedChats") as typeof import("../sharedChats");
 
 const agentSummary = {
@@ -506,7 +515,7 @@ describe("getUserSharedChats", () => {
 });
 
 describe("unshareAllChats", () => {
-  it("clears positive, negative, zero, and missing share_date rows that carry share_id", async () => {
+  it("clears positive, negative, zero, and missing share_date rows via bounded pagination", async () => {
     const rows = [
       { _id: "c-pos", user_id: "user-1", share_id: "s-pos", share_date: 2000 },
       { _id: "c-neg", user_id: "user-1", share_id: "s-neg", share_date: -100 },
@@ -516,12 +525,18 @@ describe("unshareAllChats", () => {
     ];
     const gt = jest.fn<any>();
     const eq = jest.fn<any>().mockReturnValue({ gt });
-    const collect = jest.fn<any>().mockResolvedValue(rows);
+    const paginate = jest.fn<any>().mockResolvedValue({
+      page: rows,
+      isDone: true,
+      continueCursor: "",
+    });
+    const order = jest.fn<any>().mockReturnValue({ paginate });
     const withIndex = jest.fn<any>((_indexName: string, applyIndex: any) => {
       applyIndex({ eq });
-      return { collect };
+      return { order };
     });
     const patch = jest.fn<any>().mockResolvedValue(undefined);
+    const runAfter = jest.fn<any>().mockResolvedValue(undefined);
     const ctx = {
       auth: {
         getUserIdentity: jest
@@ -532,6 +547,7 @@ describe("unshareAllChats", () => {
         query: jest.fn<any>(() => ({ withIndex })),
         patch,
       },
+      scheduler: { runAfter },
     };
 
     await expect(unshareAllChats.handler(ctx as any, {})).resolves.toBeNull();
@@ -543,6 +559,13 @@ describe("unshareAllChats", () => {
     expect(eq).toHaveBeenCalledWith("user_id", "user-1");
     // Must NOT filter gt("share_date", 0) so legacy negative/zero/missing dates are cleared.
     expect(gt).not.toHaveBeenCalled();
+    expect(order).toHaveBeenCalledWith("desc");
+    expect(paginate).toHaveBeenCalledWith({
+      cursor: null,
+      numItems: 100,
+      maximumRowsRead: 100,
+      maximumBytesRead: 4 * 1024 * 1024,
+    });
     expect(patch).toHaveBeenCalledTimes(4);
     for (const id of ["c-pos", "c-neg", "c-zero", "c-missing-date"]) {
       expect(patch).toHaveBeenCalledWith(
@@ -553,6 +576,107 @@ describe("unshareAllChats", () => {
         }),
       );
     }
+    expect(runAfter).not.toHaveBeenCalled();
+  });
+
+  it("schedules continuation batches when a user's chats span multiple pages", async () => {
+    const pageOne = [
+      { _id: "c-1", user_id: "user-1", share_id: "s-1", share_date: 2000 },
+      { _id: "c-unshared", user_id: "user-1" },
+    ];
+    const pageTwo = [
+      { _id: "c-2", user_id: "user-1", share_id: "s-2", share_date: 1000 },
+    ];
+    const paginate = jest
+      .fn<any>()
+      .mockResolvedValueOnce({
+        page: pageOne,
+        isDone: false,
+        continueCursor: "cursor-page-2",
+      })
+      .mockResolvedValueOnce({
+        page: pageTwo,
+        isDone: true,
+        continueCursor: "",
+      });
+    const order = jest.fn<any>().mockReturnValue({ paginate });
+    const withIndex = jest.fn<any>((_indexName: string, applyIndex: any) => {
+      applyIndex({ eq: jest.fn<any>() });
+      return { order };
+    });
+    const patch = jest.fn<any>().mockResolvedValue(undefined);
+    const runAfter = jest.fn<any>().mockResolvedValue(undefined);
+    const ctx = {
+      auth: {
+        getUserIdentity: jest
+          .fn<any>()
+          .mockResolvedValue({ subject: "user-1" }),
+      },
+      db: {
+        query: jest.fn<any>(() => ({ withIndex })),
+        patch,
+      },
+      scheduler: { runAfter },
+    };
+
+    await expect(unshareAllChats.handler(ctx as any, {})).resolves.toBeNull();
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(patch).toHaveBeenCalledWith(
+      "c-1",
+      expect.objectContaining({ share_id: undefined, share_date: undefined }),
+    );
+    expect(runAfter).toHaveBeenCalledWith(
+      0,
+      "internal.sharedChats.unshareAllChatsBatch",
+      {
+        userId: "user-1",
+        cursor: "cursor-page-2",
+      },
+    );
+
+    await expect(
+      unshareAllChatsBatch.handler(ctx as any, {
+        userId: "user-1",
+        cursor: "cursor-page-2",
+      }),
+    ).resolves.toBeNull();
+    expect(paginate).toHaveBeenNthCalledWith(2, {
+      cursor: "cursor-page-2",
+      numItems: 100,
+      maximumRowsRead: 100,
+      maximumBytesRead: 4 * 1024 * 1024,
+    });
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect(patch).toHaveBeenCalledWith(
+      "c-2",
+      expect.objectContaining({ share_id: undefined, share_date: undefined }),
+    );
+    expect(runAfter).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops a scheduled batch if the user becomes blocked from chat history", async () => {
+    const suspensionGuards =
+      require("../lib/suspensionGuards") as typeof import("../lib/suspensionGuards");
+    jest
+      .mocked(suspensionGuards.isUserBlockedFromChatHistory)
+      .mockResolvedValueOnce(true);
+    const query = jest.fn<any>();
+    const patch = jest.fn<any>();
+    const runAfter = jest.fn<any>();
+    const ctx = {
+      db: { query, patch },
+      scheduler: { runAfter },
+    };
+
+    await expect(
+      unshareAllChatsBatch.handler(ctx as any, {
+        userId: "user-1",
+        cursor: "cursor-page-2",
+      }),
+    ).resolves.toBeNull();
+    expect(query).not.toHaveBeenCalled();
+    expect(patch).not.toHaveBeenCalled();
+    expect(runAfter).not.toHaveBeenCalled();
   });
 });
 
