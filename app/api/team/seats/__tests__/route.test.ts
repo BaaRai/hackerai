@@ -643,7 +643,7 @@ describe("/api/team/seats", () => {
     });
   });
 
-  it("PATCH seat increase expands invoice payments payment_intent (Stripe v22) when paid", async () => {
+  it("PATCH seat increase expands invoice payments payment_intent when paid", async () => {
     mockUpdateSubscription.mockResolvedValue({
       id: "sub_team",
       latest_invoice: "in_seat_add_paid",

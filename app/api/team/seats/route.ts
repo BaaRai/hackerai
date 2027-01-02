@@ -407,7 +407,8 @@ export const POST = async (req: NextRequest) => {
         ? (proratedCharge + proratedCredit + usedSeatAllowance) / seatsDelta
         : 0;
 
-    // Stripe moved billing period dates onto subscription items in v22.
+    // Read current_period_end from the subscription item first, falling back to
+    // legacy top-level period fields or billing_cycle_anchor math.
     type SubscriptionWithBillingAnchor = Stripe.Subscription & {
       billing_cycle_anchor?: number;
       current_period_end?: number;
