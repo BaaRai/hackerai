@@ -2550,22 +2550,58 @@ async function handleSubscriptionRefund(
       .invoice,
   );
   // Newer Stripe versions link invoices through Invoice Payments instead of
-  // Charge.invoice. Our late-payment refunds retain that verified allocation.
+  // Charge.invoice. Late-payment refunds also store that verified allocation in
+  // refund metadata.
   const managedLateRefund =
     refund.metadata?.hackeraiReason === LATE_SUBSCRIPTION_PAYMENT_REFUND_REASON;
-  const invoiceId =
+  let invoiceId =
     chargeInvoiceId ||
     (managedLateRefund ? refund.metadata?.stripeInvoiceId : undefined);
+  let resolvedViaInvoicePayments = false;
+  if (!invoiceId && !managedLateRefund) {
+    const paymentIntentId =
+      stripeObjectId(charge.payment_intent) ??
+      stripeObjectId(refund.payment_intent);
+    if (!paymentIntentId) return;
+
+    const payments = await stripe.invoicePayments.list({
+      payment: { type: "payment_intent", payment_intent: paymentIntentId },
+      status: "paid",
+      limit: 100,
+    });
+    const invoiceIds = new Set(
+      (payments.data ?? [])
+        .map((payment) => stripeObjectId(payment.invoice))
+        .filter((id): id is string => Boolean(id)),
+    );
+    if (payments.has_more || invoiceIds.size > 1) {
+      phLogger.warn("subscription_refund_attribution_unavailable", {
+        stripe_refund_id: refund.id,
+        stripe_charge_id: chargeId,
+        stripe_payment_intent_id: paymentIntentId,
+        refund_amount_dollars: centsToDollars(refund.amount),
+        invoice_count: invoiceIds.size,
+        has_more_invoice_payments: Boolean(payments.has_more),
+        requires_manual_reconciliation: true,
+      });
+      return;
+    }
+    invoiceId = Array.from(invoiceIds)[0];
+    resolvedViaInvoicePayments = Boolean(invoiceId);
+  }
   if (!invoiceId) return;
 
   const invoice = await stripe.invoices.retrieve(invoiceId);
   const subscriptionId = invoiceSubscriptionId(invoice);
   if (!subscriptionId) return;
+  const invoiceCustomerId = stripeObjectId(invoice.customer);
+  const chargeCustomerId = stripeObjectId(charge.customer);
   if (
     !chargeInvoiceId &&
+    managedLateRefund &&
     (subscriptionId !== refund.metadata?.stripeSubscriptionId ||
-      !stripeObjectId(invoice.customer) ||
-      stripeObjectId(invoice.customer) !== stripeObjectId(charge.customer))
+      !invoiceCustomerId ||
+      invoiceCustomerId !== chargeCustomerId)
   ) {
     phLogger.error("billing_late_payment_requires_manual_reconciliation", {
       stripe_event_id: stripeEventId,
@@ -2574,6 +2610,20 @@ async function handleSubscriptionRefund(
       stripe_subscription_id: subscriptionId,
       reconciliation_status: "manual_review",
       reconciliation_reason: "refund_attribution_mismatch",
+    });
+    return;
+  }
+  if (
+    resolvedViaInvoicePayments &&
+    (!invoiceCustomerId || invoiceCustomerId !== chargeCustomerId)
+  ) {
+    phLogger.warn("subscription_refund_attribution_unavailable", {
+      stripe_refund_id: refund.id,
+      stripe_charge_id: chargeId,
+      stripe_invoice_id: invoice.id,
+      stripe_subscription_id: subscriptionId,
+      refund_amount_dollars: centsToDollars(refund.amount),
+      requires_manual_reconciliation: true,
     });
     return;
   }

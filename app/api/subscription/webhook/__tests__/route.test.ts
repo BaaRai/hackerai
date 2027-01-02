@@ -608,6 +608,10 @@ describe("POST /api/subscription/webhook", () => {
       data: [],
       has_more: false,
     } as never);
+    mockListInvoicePayments.mockReset().mockResolvedValue({
+      data: [],
+      has_more: false,
+    } as never);
   });
 
   afterEach(() => {
@@ -1390,6 +1394,278 @@ describe("POST /api/subscription/webhook", () => {
         stripe_refund_id: "re_hac46",
         stripe_price_lookup_key: "pro-monthly-plan-29-experiment",
       }),
+    );
+  });
+
+  it("attributes regular subscription refunds via Invoice Payments when Charge.invoice is absent", async () => {
+    mockConstructEvent.mockReturnValue({
+      id: "evt_refund_v22",
+      type: "refund.created",
+      data: {
+        object: {
+          id: "re_v22",
+          status: "succeeded",
+          amount: 2900,
+          currency: "usd",
+          created: 1_788_000_000,
+          charge: "ch_v22",
+          payment_intent: "pi_v22",
+        },
+      },
+    });
+    mockRetrieveCharge.mockResolvedValue({
+      id: "ch_v22",
+      customer: "cus_v22",
+      payment_intent: "pi_v22",
+    } as never);
+    mockListInvoicePayments.mockResolvedValue({
+      data: [
+        {
+          id: "inpay_v22",
+          invoice: "in_v22",
+          status: "paid",
+          payment: { type: "payment_intent", payment_intent: "pi_v22" },
+        },
+      ],
+      has_more: false,
+    } as never);
+    mockRetrieveInvoice.mockResolvedValue({
+      id: "in_v22",
+      customer: "cus_v22",
+      parent: {
+        subscription_details: { subscription: "sub_v22" },
+      },
+      lines: {
+        has_more: false,
+        data: [
+          {
+            amount: 2900,
+            subscription: "sub_v22",
+            parent: {
+              type: "subscription_item_details",
+              subscription_item_details: {
+                subscription: "sub_v22",
+                proration: false,
+              },
+            },
+            pricing: {
+              price_details: { price: "price_pro_v22" },
+            },
+          },
+        ],
+      },
+    } as never);
+    mockRetrieveCustomer.mockResolvedValue({
+      id: "cus_v22",
+      deleted: false,
+      metadata: { workOSOrganizationId: "org_v22" },
+    } as never);
+    mockListMemberships.mockResolvedValue({
+      autoPagination: jest.fn().mockResolvedValue([{ userId: "user_v22" }]),
+    } as never);
+    mockRetrieveSubscription.mockResolvedValue({
+      id: "sub_v22",
+      metadata: {},
+      items: {
+        data: [
+          {
+            quantity: 1,
+            price: {
+              id: "price_pro_v22",
+              lookup_key: "pro-monthly-plan",
+              recurring: { interval: "month", interval_count: 1 },
+              product: {
+                id: "prod_pro",
+                name: "HackerAI Pro",
+                metadata: {},
+              },
+            },
+          },
+        ],
+      },
+    } as never);
+    mockRetrievePrice.mockResolvedValue({
+      id: "price_pro_v22",
+      lookup_key: "pro-monthly-plan",
+      recurring: { interval: "month", interval_count: 1 },
+      product: "prod_pro",
+    } as never);
+
+    const { POST } = await import("../route");
+    const response = await POST(makeWebhookRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockListInvoicePayments).toHaveBeenCalledWith({
+      payment: { type: "payment_intent", payment_intent: "pi_v22" },
+      status: "paid",
+      limit: 100,
+    });
+    expect(mockRetrieveInvoice).toHaveBeenCalledWith("in_v22");
+    expect(mockConvexMutation).toHaveBeenCalledWith(
+      "unitEconomics.recordRevenueEvent",
+      expect.objectContaining({
+        entityType: "user",
+        entityId: "user_v22",
+        grossRevenueDollars: -29,
+        netRevenueDollars: -29,
+        stripeInvoiceId: "in_v22",
+        stripeSubscriptionId: "sub_v22",
+      }),
+    );
+    expect(mockPostHogEvent).toHaveBeenCalledWith(
+      "subscription_refunded",
+      expect.objectContaining({
+        userId: "user_v22",
+        stripe_refund_id: "re_v22",
+        stripe_invoice_id: "in_v22",
+        refund_amount_dollars: 29,
+      }),
+    );
+  });
+
+  it("warns and skips when Invoice Payments maps a refunded PaymentIntent to multiple invoices", async () => {
+    mockConstructEvent.mockReturnValue({
+      id: "evt_refund_v22_multi",
+      type: "refund.created",
+      data: {
+        object: {
+          id: "re_v22_multi",
+          status: "succeeded",
+          amount: 2900,
+          currency: "usd",
+          charge: "ch_v22_multi",
+          payment_intent: "pi_v22_multi",
+        },
+      },
+    });
+    mockRetrieveCharge.mockResolvedValue({
+      id: "ch_v22_multi",
+      customer: "cus_v22_multi",
+    } as never);
+    mockListInvoicePayments.mockResolvedValue({
+      data: [
+        { id: "inpay_1", invoice: "in_1", status: "paid" },
+        { id: "inpay_2", invoice: "in_2", status: "paid" },
+      ],
+      has_more: false,
+    } as never);
+
+    const { POST } = await import("../route");
+    const response = await POST(makeWebhookRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockListInvoicePayments).toHaveBeenCalledWith({
+      payment: { type: "payment_intent", payment_intent: "pi_v22_multi" },
+      status: "paid",
+      limit: 100,
+    });
+    expect(mockRetrieveInvoice).not.toHaveBeenCalled();
+    expect(mockConvexMutation).not.toHaveBeenCalledWith(
+      "unitEconomics.recordRevenueEvent",
+      expect.anything(),
+    );
+    expect(mockPostHogWarn).toHaveBeenCalledWith(
+      "subscription_refund_attribution_unavailable",
+      expect.objectContaining({
+        stripe_refund_id: "re_v22_multi",
+        stripe_payment_intent_id: "pi_v22_multi",
+        invoice_count: 2,
+        requires_manual_reconciliation: true,
+      }),
+    );
+  });
+
+  it("warns and skips when an Invoice Payments lookup points to a different customer", async () => {
+    mockConstructEvent.mockReturnValue({
+      id: "evt_refund_v22_mismatch",
+      type: "refund.created",
+      data: {
+        object: {
+          id: "re_v22_mismatch",
+          status: "succeeded",
+          amount: 2900,
+          currency: "usd",
+          charge: "ch_v22_mismatch",
+          payment_intent: "pi_v22_mismatch",
+        },
+      },
+    });
+    mockRetrieveCharge.mockResolvedValue({
+      id: "ch_v22_mismatch",
+      customer: "cus_charge",
+      payment_intent: "pi_v22_mismatch",
+    } as never);
+    mockListInvoicePayments.mockResolvedValue({
+      data: [{ id: "inpay_mismatch", invoice: "in_mismatch", status: "paid" }],
+      has_more: false,
+    } as never);
+    mockRetrieveInvoice.mockResolvedValue({
+      id: "in_mismatch",
+      customer: "cus_other",
+      parent: {
+        subscription_details: { subscription: "sub_mismatch" },
+      },
+      lines: { has_more: false, data: [] },
+    } as never);
+
+    const { POST } = await import("../route");
+    const response = await POST(makeWebhookRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockConvexMutation).not.toHaveBeenCalledWith(
+      "unitEconomics.recordRevenueEvent",
+      expect.anything(),
+    );
+    expect(mockPostHogWarn).toHaveBeenCalledWith(
+      "subscription_refund_attribution_unavailable",
+      expect.objectContaining({
+        stripe_refund_id: "re_v22_mismatch",
+        stripe_invoice_id: "in_mismatch",
+        stripe_subscription_id: "sub_mismatch",
+        requires_manual_reconciliation: true,
+      }),
+    );
+  });
+
+  it("silently ignores non-invoice refunds when Invoice Payments returns no invoices", async () => {
+    mockConstructEvent.mockReturnValue({
+      id: "evt_refund_non_invoice",
+      type: "refund.created",
+      data: {
+        object: {
+          id: "re_non_invoice",
+          status: "succeeded",
+          amount: 1000,
+          currency: "usd",
+          charge: "ch_non_invoice",
+          payment_intent: "pi_non_invoice",
+        },
+      },
+    });
+    mockRetrieveCharge.mockResolvedValue({
+      id: "ch_non_invoice",
+      customer: "cus_non_invoice",
+      payment_intent: "pi_non_invoice",
+    } as never);
+    mockListInvoicePayments.mockResolvedValue({
+      data: [],
+      has_more: false,
+    } as never);
+
+    const { POST } = await import("../route");
+    const response = await POST(makeWebhookRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockListInvoicePayments).toHaveBeenCalledWith({
+      payment: { type: "payment_intent", payment_intent: "pi_non_invoice" },
+      status: "paid",
+      limit: 100,
+    });
+    expect(mockRetrieveInvoice).not.toHaveBeenCalled();
+    expect(mockPostHogWarn).not.toHaveBeenCalled();
+    expect(mockConvexMutation).not.toHaveBeenCalledWith(
+      "unitEconomics.recordRevenueEvent",
+      expect.anything(),
     );
   });
 
