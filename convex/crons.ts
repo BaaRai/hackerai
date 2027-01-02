@@ -41,13 +41,13 @@ async function runCountedPurgeBatches(
   runBatch: (
     cutoffTimeMs: number,
     limit: number,
-  ) => Promise<{ deletedCount: number }>,
+  ) => Promise<{ deletedCount: number; hasMore?: boolean }>,
   limit = DEFAULT_PURGE_BATCH_LIMIT,
 ): Promise<boolean> {
   const cutoffTimeMs = Date.now() - retentionMs;
   for (let i = 0; i < MAX_PURGE_BATCHES_PER_RUN; i++) {
-    const { deletedCount } = await runBatch(cutoffTimeMs, limit);
-    if (deletedCount < limit) return false;
+    const { deletedCount, hasMore } = await runBatch(cutoffTimeMs, limit);
+    if (hasMore !== undefined ? !hasMore : deletedCount < limit) return false;
   }
   return true;
 }
