@@ -373,13 +373,14 @@ function FindingsPageContent() {
       : undefined;
   const isProjectFilterInvalid = project !== null && !projectIdFilter;
 
-  // Selection belongs to one exact filter scope; changing any filter or the
-  // project drops it without an effect, while load-more keeps it.
+  // Selection belongs to one exact filter scope; changing any filter, the
+  // sort, or the project drops it without an effect, while load-more keeps it.
   const selectionScope = JSON.stringify([
     deferredSearch,
     severity,
     category,
     status,
+    sort,
     project,
   ]);
   const [selection, setSelection] = useState<{
@@ -631,9 +632,9 @@ function FindingsPageContent() {
 
   const loadedIds = findings.map((finding) => finding.finding_id);
   const loadedIdSet = new Set(loadedIds);
-  // A selected finding can leave the list: closed, deleted or past the pages
-  // loaded after a new sort. Only listed rows count as selected or exported;
-  // the others stay in selection.ids in case they are loaded again.
+  // A selected finding can leave the list when closed or deleted, or briefly
+  // while the list reloads. Only listed rows count as selected or exported;
+  // the others stay in selection.ids in case they return.
   const selectedIds = isSelecting
     ? selection.ids.filter((id) => loadedIdSet.has(id))
     : NO_SELECTION;

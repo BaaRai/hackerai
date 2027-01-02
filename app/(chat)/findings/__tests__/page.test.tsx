@@ -813,6 +813,31 @@ describe("FindingsPage", () => {
       expect(selectionBar().getByText("2 selected")).toBeVisible();
     });
 
+    it("clears selection when the sort order changes", () => {
+      selectBoth();
+
+      fireEvent.click(screen.getByLabelText("Sort findings"));
+      fireEvent.click(
+        screen.getByRole("option", { name: "Sort: Severity", exact: true }),
+      );
+
+      expect(
+        screen.queryByRole("region", { name: "Selected findings" }),
+      ).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Select findings" }),
+      ).toBeVisible();
+
+      // Returning to the previous sort does not revive the discarded selection.
+      fireEvent.click(screen.getByLabelText("Sort findings"));
+      fireEvent.click(
+        screen.getByRole("option", { name: "Sort: Newest", exact: true }),
+      );
+      expect(
+        screen.queryByRole("region", { name: "Selected findings" }),
+      ).toBeNull();
+    });
+
     it("keeps rows that are not loaded yet while others are picked", () => {
       const view = selectBoth();
       const third = { ...mockFinding, finding_id: "finding-3", title: "Third" };
