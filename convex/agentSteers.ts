@@ -289,17 +289,13 @@ export const changePending = mutation({
     const queued =
       args.kind === "queue" ? await findQueuedMessage(ctx, args.id) : null;
     const row = steer ?? queued;
-    const editable = steer
-      ? isOpenSteer(steer) && steer.claimed_at === undefined
-      : queued !== null && !isDispatchClaimed(queued, Date.now());
-    if (
-      !row ||
-      row.user_id !== userId ||
-      row.chat_id !== args.chatId ||
-      !editable ||
-      !(await getOwnedChat(ctx, args.chatId, userId))
-    )
+    if (!row || row.user_id !== userId || row.chat_id !== args.chatId)
       return "unavailable" as const;
+    const chat = await getOwnedChat(ctx, args.chatId, userId);
+    const editable = steer
+      ? isUnheldByRun(steer, chat?.active_trigger_run_id)
+      : queued !== null && !isDispatchClaimed(queued, Date.now());
+    if (!chat || !editable) return "unavailable" as const;
     const write = async (value: { text?: string; edit_id?: string }) => {
       if (steer)
         await ctx.db.patch(steer._id, {

@@ -972,6 +972,67 @@ describe("editing unread steers and queued messages", () => {
     ).toEqual([]);
   });
 
+  it("allows editing and removing a steer claimed by a run that is no longer active", async () => {
+    const f = fixture();
+    await f.create("a", "use staging");
+    await f.create("b", "check ports");
+    await f.claim("run-1");
+
+    // While run-1 is still active, claimed steers remain locked.
+    expect(
+      await f.change({
+        id: "a",
+        action: "begin",
+        editId: "edit-active",
+        text: "use staging",
+      }),
+    ).toBe("unavailable");
+    expect(await f.change({ id: "b", action: "remove" })).toBe("unavailable");
+
+    // Once run-1 ends or is replaced by run-2, listPending surfaces the
+    // unsaved steers and changePending must allow editing and removing them.
+    f.rows.chats[0].active_trigger_run_id = "run-2";
+    expect((await f.listPending()).map((row) => row.id)).toEqual(["a", "b"]);
+
+    expect(
+      await f.change({
+        id: "a",
+        action: "begin",
+        editId: "edit-1",
+        text: "use staging",
+      }),
+    ).toBe("ok");
+    expect(await f.withdraw("a")).toEqual({ outcome: "not_found" });
+    expect(
+      await f.change({
+        id: "a",
+        action: "save",
+        editId: "edit-1",
+        text: "use production",
+      }),
+    ).toBe("ok");
+    expect(await f.withdraw("a")).toEqual({
+      outcome: "withdrawn",
+      text: "use production",
+    });
+
+    expect(await f.change({ id: "b", action: "remove" })).toBe("ok");
+    expect(await f.listPending()).toEqual([]);
+    expect(
+      await withoutWithdrawnSteers(f.ctx as never, {
+        chatId: "chat",
+        userId: "owner",
+        parts: [
+          {
+            type: "data-agent-steer",
+            id: "b",
+            data: { id: "b", text: "check ports" },
+          },
+        ],
+      }),
+    ).toEqual([]);
+  });
+
   it("lets only the current editor change a held row, and a reloaded editor take it back", async () => {
     const f = fixture();
     await f.create("s", "use staging");
