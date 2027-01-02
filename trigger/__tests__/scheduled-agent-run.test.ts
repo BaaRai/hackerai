@@ -263,6 +263,22 @@ describe("scheduled Agent run start", () => {
     expect(mockTrigger).toHaveBeenCalledTimes(1);
   });
 
+  it("starts after an earlier turn in the chat was stopped", async () => {
+    mockGetChat.mockResolvedValue({
+      ...idleChat,
+      canceled_at: 59,
+    });
+
+    await expect(start()).resolves.toEqual({
+      outcome: "started",
+      runId: "run-1",
+    });
+
+    expect(mockSaveMessage).toHaveBeenCalledTimes(1);
+    expect(mockTrigger).toHaveBeenCalledTimes(1);
+    expect(settled()).toEqual([]);
+  });
+
   it.each([
     [
       "the flag is off",
@@ -275,6 +291,24 @@ describe("scheduled Agent run start", () => {
         mockGetChat.mockResolvedValue({
           ...idleChat,
           active_trigger_run_id: "r",
+        }),
+      "chat_unavailable",
+    ],
+    [
+      "the chat has an active stream",
+      () =>
+        mockGetChat.mockResolvedValue({
+          ...idleChat,
+          active_stream_id: "stream-1",
+        }),
+      "chat_unavailable",
+    ],
+    [
+      "the chat was canceled at or after this occurrence",
+      () =>
+        mockGetChat.mockResolvedValue({
+          ...idleChat,
+          canceled_at: 60,
         }),
       "chat_unavailable",
     ],

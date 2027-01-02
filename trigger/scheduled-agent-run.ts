@@ -195,8 +195,10 @@ export const scheduledAgentRun = task({
         !chat ||
         chat.user_id !== userId ||
         chat.deletion_started_at !== undefined ||
-        // A goal or subscription pause canceled work in this chat.
-        chat.canceled_at !== undefined ||
+        // Only a stop recorded at or after this occurrence blocks it; an older
+        // canceled_at belongs to an earlier stopped turn.
+        (chat.canceled_at !== undefined && chat.canceled_at >= at) ||
+        chat.active_stream_id !== undefined ||
         chat.active_trigger_run_id
       )
         return await skip("chat_unavailable");
