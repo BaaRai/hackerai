@@ -524,6 +524,7 @@ export const deductWithAutoReloadForTeam = action({
               try {
                 const existingInvoice = await getStripe().invoices.retrieve(
                   claim.stripeInvoiceId,
+                  { expand: ["payments"] },
                 );
                 if (existingInvoice.status === "paid") {
                   await creditOperation({

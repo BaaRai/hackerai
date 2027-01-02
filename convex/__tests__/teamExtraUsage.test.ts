@@ -1227,12 +1227,12 @@ describe("deductWithAutoReloadForTeam", () => {
     );
     expect(mockInvoicesFinalize).toHaveBeenCalledWith(
       "in_team_auto",
-      {},
+      { expand: ["payments"] },
       { idempotencyKey: "team_reload_op:finalize" },
     );
     expect(mockInvoicesPay).toHaveBeenCalledWith(
       "in_team_auto",
-      { payment_method: "pm_card" },
+      { payment_method: "pm_card", expand: ["payments"] },
       { idempotencyKey: "team_reload_op:pay" },
     );
     expect(ctx.runMutation).toHaveBeenCalledWith(
@@ -1302,6 +1302,9 @@ describe("deductWithAutoReloadForTeam", () => {
       amountPoints: 10_000,
     });
 
+    expect(mockInvoicesRetrieve).toHaveBeenCalledWith("in_team_paid_recovery", {
+      expand: ["payments"],
+    });
     expect(ctx.runMutation).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -1383,7 +1386,7 @@ describe("deductWithAutoReloadForTeam", () => {
     expect(mockGetOrganization).not.toHaveBeenCalled();
     expect(mockInvoicesVoid).toHaveBeenCalledWith(
       "in_team_stale_open",
-      {},
+      { expand: ["payments"] },
       { idempotencyKey: "team-stale-open-op:void-stale" },
     );
     expect(ctx.runMutation).toHaveBeenCalledWith(
@@ -1496,7 +1499,7 @@ describe("deductWithAutoReloadForTeam", () => {
     expect(claimCalls).toBe(2);
     expect(mockInvoicesVoid).toHaveBeenCalledWith(
       "in_team_undersized",
-      {},
+      { expand: ["payments"] },
       { idempotencyKey: "team-undersized-op:void-stale" },
     );
     expect(ctx.runMutation).toHaveBeenCalledWith(
@@ -1627,13 +1630,13 @@ describe("deductWithAutoReloadForTeam", () => {
     expect(mockInvoicesPay).toHaveBeenNthCalledWith(
       1,
       "in_team_parallel_1",
-      { payment_method: "pm_card" },
+      { payment_method: "pm_card", expand: ["payments"] },
       { idempotencyKey: "team-parallel-op-1:pay" },
     );
     expect(mockInvoicesPay).toHaveBeenNthCalledWith(
       2,
       "in_team_parallel_2",
-      { payment_method: "pm_card" },
+      { payment_method: "pm_card", expand: ["payments"] },
       { idempotencyKey: "team-parallel-op-2:pay" },
     );
     expect(result).toMatchObject({

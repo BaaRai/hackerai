@@ -1175,12 +1175,12 @@ describe("deductWithAutoReload", () => {
     );
     expect(mockInvoicesFinalize).toHaveBeenCalledWith(
       "in_auto",
-      {},
+      { expand: ["payments"] },
       { idempotencyKey: "reload_op:finalize" },
     );
     expect(mockInvoicesPay).toHaveBeenCalledWith(
       "in_auto",
-      { payment_method: "pm_card" },
+      { payment_method: "pm_card", expand: ["payments"] },
       { idempotencyKey: "reload_op:pay" },
     );
     expect(ctx.runMutation).toHaveBeenCalledWith(
@@ -1358,6 +1358,9 @@ describe("deductWithAutoReload", () => {
       amountPoints: 10_000,
     });
 
+    expect(mockInvoicesRetrieve).toHaveBeenCalledWith("in_paid_recovery", {
+      expand: ["payments"],
+    });
     expect(ctx.runMutation).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -1434,7 +1437,7 @@ describe("deductWithAutoReload", () => {
     expect(mockListOrganizationMemberships).not.toHaveBeenCalled();
     expect(mockInvoicesVoid).toHaveBeenCalledWith(
       "in_stale_open",
-      {},
+      { expand: ["payments"] },
       { idempotencyKey: "stale-open-op:void-stale" },
     );
     expect(ctx.runMutation).toHaveBeenCalledWith(
@@ -1654,13 +1657,13 @@ describe("deductWithAutoReload", () => {
     expect(mockInvoicesPay).toHaveBeenNthCalledWith(
       1,
       "in_parallel_1",
-      { payment_method: "pm_card" },
+      { payment_method: "pm_card", expand: ["payments"] },
       { idempotencyKey: "parallel-op-1:pay" },
     );
     expect(mockInvoicesPay).toHaveBeenNthCalledWith(
       2,
       "in_parallel_2",
-      { payment_method: "pm_card" },
+      { payment_method: "pm_card", expand: ["payments"] },
       { idempotencyKey: "parallel-op-2:pay" },
     );
     expect(result).toMatchObject({

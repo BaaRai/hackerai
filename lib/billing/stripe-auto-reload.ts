@@ -1,8 +1,38 @@
 import Stripe from "stripe";
+import {
+  invoicePaymentIntentId,
+  stripeObjectId,
+} from "./subscription-payment-failure";
+
+const INVOICE_PAYMENTS_EXPAND = ["payments"];
 
 export function extractInvoicePaymentIntentId(
   invoice: Stripe.Invoice,
 ): string | undefined {
+  const invoicePayments = invoice.payments?.data ?? [];
+  const paidPayment =
+    invoicePayments.find(
+      (payment) =>
+        payment.status === "paid" &&
+        payment.is_default &&
+        payment.payment?.type === "payment_intent",
+    ) ??
+    invoicePayments.find(
+      (payment) =>
+        payment.status === "paid" && payment.payment?.type === "payment_intent",
+    );
+  const paidPaymentIntentId = stripeObjectId(
+    paidPayment?.payment.payment_intent,
+  );
+  if (paidPaymentIntentId) {
+    return paidPaymentIntentId;
+  }
+
+  const modernPaymentIntentId = invoicePaymentIntentId(invoice);
+  if (modernPaymentIntentId) {
+    return modernPaymentIntentId;
+  }
+
   const paymentIntent = (
     invoice as unknown as {
       payment_intent?: string | { id: string } | null;
@@ -78,7 +108,9 @@ export async function createAutoReloadInvoice(
     // its idempotency root. Retrying after a timeout therefore resumes the
     // original invoice instead of charging the card again.
     invoice = existingInvoiceId
-      ? await stripe.invoices.retrieve(existingInvoiceId)
+      ? await stripe.invoices.retrieve(existingInvoiceId, {
+          expand: INVOICE_PAYMENTS_EXPAND,
+        })
       : await stripe.invoices.create(
           {
             customer: customerId,
@@ -109,7 +141,7 @@ export async function createAutoReloadInvoice(
 
       invoice = await stripe.invoices.finalizeInvoice(
         invoice.id,
-        {},
+        { expand: INVOICE_PAYMENTS_EXPAND },
         { idempotencyKey: `${operationId}:finalize` },
       );
     }
@@ -134,7 +166,7 @@ export async function createAutoReloadInvoice(
 
     const paidInvoice = await stripe.invoices.pay(
       invoice.id,
-      { payment_method: paymentMethodId },
+      { payment_method: paymentMethodId, expand: INVOICE_PAYMENTS_EXPAND },
       { idempotencyKey: `${operationId}:pay` },
     );
 
@@ -238,7 +270,7 @@ export async function retireAutoReloadInvoice(
     if (invoice.status === "open") {
       const voidedInvoice = await stripe.invoices.voidInvoice(
         invoice.id,
-        {},
+        { expand: INVOICE_PAYMENTS_EXPAND },
         { idempotencyKey: `${operationId}:void-stale` },
       );
       if (voidedInvoice.status === "void") return { status: "released" };
@@ -249,7 +281,9 @@ export async function retireAutoReloadInvoice(
   } catch (error) {
     if (isMissingStripeResource(error)) return { status: "released" };
     try {
-      const latestInvoice = await stripe.invoices.retrieve(invoice.id);
+      const latestInvoice = await stripe.invoices.retrieve(invoice.id, {
+        expand: INVOICE_PAYMENTS_EXPAND,
+      });
       if (latestInvoice.status === "paid") {
         return { status: "paid", invoice: latestInvoice };
       }

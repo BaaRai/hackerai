@@ -944,6 +944,7 @@ export const addCredits = mutation({
       sourceEventId:
         args.stripeCheckoutSessionId ??
         args.stripePaymentIntentId ??
+        args.stripeInvoiceId ??
         args.idempotencyKey ??
         `extra_usage:${args.userId}:${Date.now()}`,
       idempotencyKey:

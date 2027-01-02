@@ -505,4 +505,27 @@ describe("discounted bundle grants", () => {
     ).rejects.toThrow("Invalid bundle credit");
     expect(tables.extra_usage_purchases[0].paid_amount_dollars).toBe(200);
   });
+
+  it("uses stripeInvoiceId as sourceEventId fallback when no session or payment intent is present", async () => {
+    jest.clearAllMocks();
+    const { ctx } = createMockCtx();
+    const { addCredits } = await import("../extraUsage");
+    await (addCredits as any).handler(ctx, {
+      serviceKey: SERVICE_KEY,
+      userId: "user_123",
+      amountDollars: 15,
+      stripeCustomerId: "cus_auto",
+      stripeInvoiceId: "in_auto_only",
+      idempotencyKey: "personal_auto_reload:op_1",
+      revenueSource: "auto_reload",
+    });
+
+    expect(mockRecordRevenueEventInternal).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({
+        sourceEventId: "in_auto_only",
+        stripeInvoiceId: "in_auto_only",
+      }),
+    );
+  });
 });
