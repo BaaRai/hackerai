@@ -661,6 +661,7 @@ export const reserveForBackend = mutation({
       {
         subagentId: args.subagentId,
         expectedCreatedAt: now,
+        expectedContinuationCount: 0,
       },
     );
 
@@ -1390,6 +1391,7 @@ export const reconcileQueuedReservation = internalMutation({
   args: {
     subagentId: v.string(),
     expectedCreatedAt: v.number(),
+    expectedContinuationCount: v.optional(v.number()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -1400,6 +1402,7 @@ export const reconcileQueuedReservation = internalMutation({
     if (
       !row ||
       row.created_at !== args.expectedCreatedAt ||
+      (row.continuation_count ?? 0) !== (args.expectedContinuationCount ?? 0) ||
       row.trigger_run_id !== undefined ||
       row.status !== "queued"
     ) {
@@ -2360,10 +2363,11 @@ export const resumeForBackend = mutation({
       childBudgetDollars - committedChildCostDollars(rows);
     if (remainingDollars <= 0) return { outcome: "spend_limit" as const };
     const now = Date.now();
+    const nextContinuationCount = (row.continuation_count ?? 0) + 1;
     await ctx.db.patch(row._id, {
       status: "queued",
       trigger_run_id: undefined,
-      continuation_count: (row.continuation_count ?? 0) + 1,
+      continuation_count: nextContinuationCount,
       continuation_prompt: args.followUp,
       cost_limit_dollars: Math.min(SUBAGENT_MAX_COST_DOLLARS, remainingDollars),
       summary: undefined,
@@ -2383,7 +2387,11 @@ export const resumeForBackend = mutation({
     await ctx.scheduler.runAfter(
       SUBAGENT_MAX_QUEUE_SECONDS * 1_000,
       internal.subagents.reconcileQueuedReservation,
-      { subagentId: row.subagent_id, expectedCreatedAt: row.created_at },
+      {
+        subagentId: row.subagent_id,
+        expectedCreatedAt: row.created_at,
+        expectedContinuationCount: nextContinuationCount,
+      },
     );
     return { outcome: "resumed" as const, subagentId: row.subagent_id };
   },

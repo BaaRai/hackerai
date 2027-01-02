@@ -335,7 +335,15 @@ describe("subagent continuation", () => {
         continuation_prompt: "Check one more thing",
       }),
     );
-    expect(runAfter).toHaveBeenCalled();
+    expect(runAfter).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.anything(),
+      {
+        subagentId: "sa_completed",
+        expectedCreatedAt: 123,
+        expectedContinuationCount: 1,
+      },
+    );
   });
 
   it("caps a continuation by an active sibling's committed budget", async () => {
@@ -688,6 +696,7 @@ describe("subagent reservation", () => {
     expect(runAfter).toHaveBeenCalledWith(5 * 60 * 1_000, expect.anything(), {
       subagentId: "sa_new",
       expectedCreatedAt: expect.any(Number),
+      expectedContinuationCount: 0,
     });
   });
 });
@@ -1524,6 +1533,94 @@ describe("subagent finalization", () => {
       reconcileQueuedReservation.handler(ctx, {
         subagentId: "sa_1",
         expectedCreatedAt: 1234,
+      }),
+    ).resolves.toBeNull();
+    expect(patch).toHaveBeenCalledWith(
+      "subagent-doc",
+      expect.objectContaining({
+        status: "failed",
+        failure_code: "queue_timeout",
+      }),
+    );
+  });
+
+  it("ignores an earlier queue timeout timer after a subagent is resumed for a continuation", async () => {
+    const patch = jest.fn<any>().mockResolvedValue(undefined);
+    const makeReconcileCtx = (continuationCount: number) =>
+      ({
+        db: {
+          query: jest.fn(() => ({
+            withIndex: jest.fn((_name: string, callback: (q: any) => void) => {
+              const q = { eq: jest.fn<any>() };
+              q.eq.mockReturnValue(q);
+              callback(q);
+              return {
+                first: jest.fn<any>().mockResolvedValue({
+                  _id: "subagent-doc",
+                  subagent_id: "sa_1",
+                  status: "queued",
+                  created_at: 1234,
+                  continuation_count: continuationCount,
+                }),
+              };
+            }),
+          })),
+          patch,
+        },
+      }) as any;
+
+    await expect(
+      reconcileQueuedReservation.handler(makeReconcileCtx(1), {
+        subagentId: "sa_1",
+        expectedCreatedAt: 1234,
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      reconcileQueuedReservation.handler(makeReconcileCtx(1), {
+        subagentId: "sa_1",
+        expectedCreatedAt: 1234,
+        expectedContinuationCount: 0,
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      reconcileQueuedReservation.handler(makeReconcileCtx(2), {
+        subagentId: "sa_1",
+        expectedCreatedAt: 1234,
+        expectedContinuationCount: 1,
+      }),
+    ).resolves.toBeNull();
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it("times out a resumed continuation when its matching queue timer fires", async () => {
+    const patch = jest.fn<any>().mockResolvedValue(undefined);
+    const ctx = {
+      db: {
+        query: jest.fn(() => ({
+          withIndex: jest.fn((_name: string, callback: (q: any) => void) => {
+            const q = { eq: jest.fn<any>() };
+            q.eq.mockReturnValue(q);
+            callback(q);
+            return {
+              first: jest.fn<any>().mockResolvedValue({
+                _id: "subagent-doc",
+                subagent_id: "sa_1",
+                status: "queued",
+                created_at: 1234,
+                continuation_count: 1,
+              }),
+            };
+          }),
+        })),
+        patch,
+      },
+    } as any;
+
+    await expect(
+      reconcileQueuedReservation.handler(ctx, {
+        subagentId: "sa_1",
+        expectedCreatedAt: 1234,
+        expectedContinuationCount: 1,
       }),
     ).resolves.toBeNull();
     expect(patch).toHaveBeenCalledWith(
